@@ -20,10 +20,10 @@ from fastapi import HTTPException
 STARTED_AT = datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 # Shown with their values: model routing, never credentials.
-_SHOWN = re.compile(r"^(NODE_LLM_\w+|LLM_\w+|PLANNING_LLM\w*|TRANSLATE_LLM|\w+_MODEL|MODEL_ID|BEDROCK_REGION|OLLAMA_BASE_URL"
+_SHOWN = re.compile(r"^(NODE_LLM_\w+|LLM_\w+|PLANNING_LLM\w*|TRANSLATE_LLM|\w+_MODEL|MODEL_ID|BEDROCK_REGION|OLLAMA_BASE_URL|OPENAI_BASE_URL|OPENAI_REASONING_EFFORT|OPENAI_STRICT_SCHEMA"
                     r"|OLLAMA_THINK|PLANNING_ENGINE|PLANNING_UPLOADS)$")
 _SECRET = re.compile(r"(KEY|SECRET|TOKEN|PASSWORD|CREDENTIAL)", re.I)
-_KEYS = ("ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OLLAMA_API_KEY", "TRELLO_API_KEY", "VIEW_AS_TOKEN")
+_KEYS = ("ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY", "OLLAMA_API_KEY", "TRELLO_API_KEY", "VIEW_AS_TOKEN")
 
 _WHAT = {
     "context_resolver": "Understands which project / task / person the message is about",
@@ -101,7 +101,7 @@ def _documents() -> dict:
     from agent import llm as L
     provider = getattr(L, "LLM_PROVIDER", "") or "?"
     model = {"gemini": getattr(L, "GEMINI_MODEL", ""), "anthropic": getattr(L, "ANTHROPIC_MODEL", ""),
-             "bedrock": getattr(L, "MODEL_ID", "")}.get(provider, "?")
+             "openai": getattr(L, "OPENAI_MODEL", ""), "bedrock": getattr(L, "MODEL_ID", "")}.get(provider, "?")
     return {"node": "documents", "what": _WHAT["documents"], "provider": provider, "model": model,
             "source": "LLM_PROVIDER", "fallbacks": [], "warning": None}
 

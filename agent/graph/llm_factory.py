@@ -2,7 +2,7 @@
 
 Configuration via environment variables, format "provider:model":
   - NODE_LLM_CONTEXT_RESOLVER, NODE_LLM_PLANNER, NODE_LLM_VALIDATOR, NODE_LLM_NARRATOR
-  - Supported providers: bedrock | anthropic | gemini
+  - Supported providers: bedrock | anthropic | gemini | openai | ollama-cloud
   - E.g.: NODE_LLM_NARRATOR=bedrock:us.anthropic.claude-haiku-4-5-20251001-v1:0
         (split on the FIRST ':' — Bedrock IDs contain ':')
 
@@ -27,6 +27,7 @@ from agent.llm import (
     ANTHROPIC_API_KEY, ANTHROPIC_MODEL,
     BEDROCK_REGION, MODEL_ID,
     GEMINI_API_KEY, GEMINI_MODEL,
+    OPENAI_API_KEY, OPENAI_MODEL,
     LLM_PROVIDER,
 )
 
@@ -37,12 +38,17 @@ from agent.llm import (
 OLLAMA_API_KEY = os.environ.get("OLLAMA_API_KEY", "")
 OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "gpt-oss:120b")
 
-PROVIDERS = ("bedrock", "anthropic", "gemini", "ollama-cloud")
+# openai: direct HTTP adapter (agent/graph/openai_adapter.py), no SDK. Like
+# ollama-cloud it is NOT a fallback by itself (see _available_fallback_providers):
+# it runs a node only when NODE_LLM_<NODE>, LLM_PROVIDER_ALL or LLM_PROVIDER
+# names it, because nothing has been measured on it yet.
+PROVIDERS = ("bedrock", "anthropic", "gemini", "openai", "ollama-cloud")
 
 _DEFAULT_MODELS = {
     "bedrock": MODEL_ID,
     "anthropic": ANTHROPIC_MODEL,
     "gemini": GEMINI_MODEL,
+    "openai": OPENAI_MODEL,
     "ollama-cloud": OLLAMA_MODEL,
 }
 
@@ -200,6 +206,8 @@ def _provider_available(provider: str) -> bool:
         return bool(ANTHROPIC_API_KEY)
     if provider == "gemini":
         return bool(GEMINI_API_KEY)
+    if provider == "openai":
+        return bool(OPENAI_API_KEY)
     if provider == "ollama-cloud":
         return bool(OLLAMA_API_KEY)
     return True          # bedrock uses ambient IAM credentials
@@ -285,6 +293,17 @@ def _create_llm(provider: str, model: str, temperature: float,
             max_tokens=max_tokens,
             timeout=max(timeout, 120),
         )
+    if provider == "openai":
+        from agent.graph.openai_adapter import ChatOpenAIHTTP
+        if not OPENAI_API_KEY:
+            raise RuntimeError("OPENAI_API_KEY is not set: add it to .env to use openai")
+        return ChatOpenAIHTTP(
+            model=model,
+            api_key=OPENAI_API_KEY,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            timeout=max(timeout, 120),
+        )
     if provider == "ollama-cloud":
         from agent.graph.ollama_adapter import ChatOllamaCloud
         if not OLLAMA_API_KEY:
@@ -316,7 +335,8 @@ def _default_provider() -> str:
     provider = LLM_PROVIDER if LLM_PROVIDER in PROVIDERS else "bedrock"
     if provider == "gemini" and not _gemini_available():
         # Only degrade if there is LITERALLY no GEMINI_API_KEY.
-        fallback = "anthropic" if ANTHROPIC_API_KEY else "bedrock"
+        fallback = ("anthropic" if ANTHROPIC_API_KEY else
+                    "openai" if OPENAI_API_KEY else "bedrock")
         print(f"[llm_factory] ⚠️ default 'gemini' without GEMINI_API_KEY → using '{fallback}'")
         return fallback
     return provider
@@ -326,7 +346,9 @@ def _available_fallback_providers(primary: str) -> List[str]:
     """Usable alternative providers (with credentials/package available)."""
     candidates = []
     for p in PROVIDERS:
-        if p == primary or p == "ollama-cloud":
+        # openai and ollama-cloud never answer for a provider that failed
+        # unless explicitly routed to: unmeasured models are not a safety net.
+        if p == primary or p in ("ollama-cloud", "openai"):
             continue
         if p == "anthropic" and not ANTHROPIC_API_KEY:
             continue

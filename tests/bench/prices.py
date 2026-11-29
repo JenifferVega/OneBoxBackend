@@ -15,6 +15,11 @@ PRICES = [
     # Anthropic
     ("claude-sonnet-4-5", 3.00, 15.00),
     ("claude-haiku-4-5", 1.00, 5.00),
+    # OpenAI (developers.openai.com/api/docs/models, 2026-11-29, standard tier)
+    ("gpt-6.2-astra", 8.00, 40.00),
+    ("gpt-6.2-sol", 2.00, 10.00),
+    ("gpt-6.1-terra", 1.00, 5.00),
+    ("gpt-6-luna", 0.10, 0.50),
     # Ollama Cloud
     ("deepseek-v4.1-flash", 0.30, 1.20),
     ("deepseek-v4-pro", 1.32, 3.96),

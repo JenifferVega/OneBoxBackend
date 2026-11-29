@@ -11,12 +11,18 @@ GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
 ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
 ANTHROPIC_MODEL = os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-4-20250514")
 
+OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "")
+OPENAI_MODEL = os.environ.get("OPENAI_MODEL", "gpt-6.1-terra")
+OPENAI_BASE_URL = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
+
 BEDROCK_REGION = os.environ.get("BEDROCK_REGION", "us-east-1")
 MODEL_ID = os.environ.get("MODEL_ID", "us.anthropic.claude-sonnet-4-20250514-v1:0")
 
 LLM_PROVIDER = os.environ.get(
     "LLM_PROVIDER",
-    "gemini" if GEMINI_API_KEY else ("anthropic" if ANTHROPIC_API_KEY else "bedrock")
+    "gemini" if GEMINI_API_KEY else
+    ("anthropic" if ANTHROPIC_API_KEY else
+     ("openai" if OPENAI_API_KEY else "bedrock"))
 )
 
 _bedrock_client = None
@@ -163,6 +169,70 @@ def _call_anthropic(
     return "\n".join(text_parts)
 
 
+def _call_openai(
+    system_prompt: str,
+    messages: list,
+    temperature: float,
+    max_tokens: int
+) -> str:
+    """Calls OpenAI via /v1/chat/completions (raw HTTP, no SDK).
+
+    Mirrors agent/graph/openai_adapter.py: reasoning models reject
+    `temperature`, so on that 400 the call is retried once without it;
+    reasoning tokens come out of max_completion_tokens, so a `length`
+    finish is reported as such instead of handing the caller an empty or
+    half-written answer.
+    """
+    api_messages = [{"role": "system", "content": system_prompt}]
+    for msg in messages:
+        role = msg.get("role", "user")
+        content = msg.get("content", "")
+        if isinstance(content, str):
+            text = content
+        elif isinstance(content, list):
+            text = " ".join(b.get("text", "") for b in content if "text" in b)
+        else:
+            text = str(content)
+        api_messages.append({"role": role, "content": text})
+
+    body = {
+        "model": OPENAI_MODEL,
+        "messages": api_messages,
+        "max_completion_tokens": max_tokens,
+        "temperature": temperature,
+    }
+    effort = os.environ.get("OPENAI_REASONING_EFFORT", "").strip().lower()
+    if effort:
+        body["reasoning_effort"] = effort
+    headers = {"Authorization": f"Bearer {OPENAI_API_KEY}", "content-type": "application/json"}
+    url = f"{OPENAI_BASE_URL}/chat/completions"
+
+    response = requests.post(url, headers=headers, json=body, timeout=120)
+    if response.status_code == 400 and "temperature" in response.text.lower():
+        body.pop("temperature", None)
+        response = requests.post(url, headers=headers, json=body, timeout=120)
+    if response.status_code != 200:
+        raise Exception(f"OpenAI API error {response.status_code}: {response.text}")
+
+    data = response.json()
+    choices = data.get("choices") or []
+    if not choices:
+        raise Exception("OpenAI returned no choices")
+    choice = choices[0] or {}
+    msg = choice.get("message") or {}
+    text = msg.get("content") or ""
+    finish = choice.get("finish_reason", "")
+    reasoning = ((data.get("usage") or {}).get("completion_tokens_details") or {}).get("reasoning_tokens", 0)
+    if msg.get("refusal"):
+        raise Exception(f"OpenAI refused the request: {str(msg['refusal'])[:300]}")
+    if finish == "length" or not text.strip():
+        raise Exception(
+            f"OpenAI returned no usable text (finish_reason={finish!r}). It spent "
+            f"{reasoning} of its {max_tokens} output tokens on reasoning. "
+            f"First 200 chars: {text[:200]!r}")
+    return text
+
+
 def _call_bedrock(
     system_prompt: str,
     messages: list,
@@ -200,8 +270,9 @@ def call_llm(
     max_tokens: int = 4096
 ) -> str:
     """
-    Calls Claude via the Anthropic API directly or Bedrock.
-    Uses ANTHROPIC_API_KEY if configured, otherwise falls back to Bedrock.
+    Calls the provider selected by LLM_PROVIDER: gemini | anthropic | openai | bedrock.
+    Auto-selection when unset: gemini if GEMINI_API_KEY, else anthropic if
+    ANTHROPIC_API_KEY, else openai if OPENAI_API_KEY, else Bedrock.
     """
     messages = []
 
@@ -227,6 +298,9 @@ def call_llm(
         elif LLM_PROVIDER == "anthropic":
             print(f"[LLM] Using Anthropic API directly ({ANTHROPIC_MODEL})")
             return _call_anthropic(system_prompt, messages, temperature, max_tokens)
+        elif LLM_PROVIDER == "openai":
+            print(f"[LLM] Using OpenAI ({OPENAI_MODEL})")
+            return _call_openai(system_prompt, messages, temperature, max_tokens)
         else:
             print(f"[LLM] Using Bedrock ({MODEL_ID})")
             return _call_bedrock(system_prompt, messages, temperature, max_tokens)

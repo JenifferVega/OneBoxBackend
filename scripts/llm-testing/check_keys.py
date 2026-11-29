@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Are the Gemini, Anthropic and Ollama Cloud API keys valid and answering?
+"""Are the Gemini, Anthropic, OpenAI and Ollama Cloud API keys valid and answering?
 
     python scripts/llm-testing/check_keys.py              # every provider with a key in .env
     python scripts/llm-testing/check_keys.py --only ollama
@@ -10,7 +10,7 @@ failure here is the key, the account or the network -- not OneBox):
   key       lists the models the key can see             (free)
   generate  one tiny completion ("Reply OK") on EVERY model .env uses with
             that provider: the provider's default (GEMINI_MODEL,
-            ANTHROPIC_MODEL, OLLAMA_MODEL) plus each NODE_LLM_<NODE>   (a few tokens)
+            ANTHROPIC_MODEL, OPENAI_MODEL, OLLAMA_MODEL) plus each NODE_LLM_<NODE>   (a few tokens)
 
 Reads the same .env as the backend. Keys are never printed, only their last
 4 characters. Exit code 1 if any check fails.
@@ -100,6 +100,34 @@ def anthropic_checks(key: str, model: str):
     return key_check, generate
 
 
+# ── OpenAI ──────────────────────────────────────────────────────────────────
+
+def openai_checks(key: str, model: str):
+    base = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
+    h = {"Authorization": f"Bearer {key}", "content-type": "application/json"}
+
+    def key_check():
+        r = requests.get(f"{base}/models", headers=h, timeout=TIMEOUT)
+        if r.status_code != 200:
+            return False, _http_error(r)
+        names = [m.get("id") or "" for m in r.json().get("data", [])]
+        return True, f"{len(names)} models visible; '{model}' {'available' if model in names else 'NOT in the list'}"
+
+    def generate():
+        body = {"model": model, "max_completion_tokens": 200,
+                "messages": [{"role": "user", "content": "Reply with the single word OK."}]}
+        r = requests.post(f"{base}/chat/completions", headers=h, json=body, timeout=max(TIMEOUT, 90))
+        if r.status_code != 200:
+            return False, _http_error(r)
+        d = r.json()
+        ch = (d.get("choices") or [{}])[0]
+        text = (ch.get("message") or {}).get("content") or ""
+        u = d.get("usage") or {}
+        return "ok" in text.lower(), (f"{text.strip()[:30]!r} · tokens {u.get('prompt_tokens', 0)} in / "
+                                      f"{u.get('completion_tokens', 0)} out · finish={ch.get('finish_reason')}")
+    return key_check, generate
+
+
 # ── Ollama Cloud ────────────────────────────────────────────────────────────
 
 def ollama_checks(key: str, model: str):
@@ -129,7 +157,7 @@ def ollama_checks(key: str, model: str):
     return key_check, generate
 
 
-_PROVIDER_PREFIX = {"gemini": "gemini", "anthropic": "anthropic", "ollama": "ollama-cloud"}
+_PROVIDER_PREFIX = {"gemini": "gemini", "anthropic": "anthropic", "openai": "openai", "ollama": "ollama-cloud"}
 
 
 def _models_for(name: str, default: str) -> list:
@@ -146,7 +174,7 @@ def _models_for(name: str, default: str) -> list:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--only", default="", help="gemini | anthropic | ollama (comma-separated)")
+    ap.add_argument("--only", default="", help="gemini | anthropic | openai | ollama (comma-separated)")
     ap.add_argument("--no-generate", action="store_true", help="only validate the keys (free)")
     args = ap.parse_args()
     try:
@@ -159,6 +187,7 @@ def main() -> int:
         ("gemini", "GEMINI_API_KEY", os.environ.get("GEMINI_MODEL", "gemini-2.5-flash"), gemini_checks),
         ("anthropic", "ANTHROPIC_API_KEY", os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-4-5-20250929"),
          anthropic_checks),
+        ("openai", "OPENAI_API_KEY", os.environ.get("OPENAI_MODEL", "gpt-6.1-terra"), openai_checks),
         ("ollama", "OLLAMA_API_KEY", os.environ.get("OLLAMA_MODEL", "gpt-oss:120b"), ollama_checks),
     ]
     only = {p.strip() for p in args.only.split(",") if p.strip()}
